@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}交接记录 #{{ h.id }}{% endblock %}
+{% block body %}
+
+<div class="card">
+  <h2>交接记录 #{{ h.id }}
+    {% if h.withdrawn %}<span class="badge gray">已退回（{{ h.withdraw_reason }}）</span>
+    {% elif still_unique %}<span class="badge green">当前仍为唯一解释</span>
+    {% else %}<span class="badge red">当前已不是唯一解释，需处理</span>{% endif %}
+  </h2>
+  <p class="small muted">
+    入账师傅：{{ h.operator_name }} ｜ 入账时间：{{ h.created_at }}
+    ｜ 入账配置版本：v{{ h.config_version }}，当前：v{{ config_version }}
+    ｜ 备注：{{ h.note or '—' }}
+  </p>
+  <p><b>入账组合：</b>{{ preview }}</p>
+
+  {% if not h.withdrawn and (config_changed or meas_changed) %}
+  <div class="stale">
+    <b>⚠️ 读数/配置有变，建议重试核对：</b>
+    <ul class="small">
+      {% if config_changed %}<li>配置版本由 v{{ h.config_version }} 变为 v{{ config_version }}（测点/动作/预计增量被改过）。</li>{% endif %}
+      {% if meas_changed %}<li>入账后复测值有新增或更正。</li>{% endif %}
+    </ul>
+    <a class="btn" href="{{ url_for('handover_detail', hid=h.id) }}">🔄 重试核对（按当前数据重算）</a>
+    <span class="muted">当前数据下共有 {{ live_count }} 组合理解释；
+      {% if still_unique %}快照组合仍是唯一解释{% else %}快照组合已不是唯一解释{% endif %}。</span>
+  </div>
+  {% endif %}
+
+  <h3>逐点核对（快照预测 vs 当前模型预测 vs 当前复测）</h3>
+  <table>
+    <thead><tr>
+      <th>测点</th><th class="num">入账快照预测</th>
+      <th class="num">当前模型预测</th><th class="num">当前复测</th><th>判定</th>
+    </tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td>{{ r.point.name }}</td>
+        <td class="num">{{ '%.3f'|format(r.snap_predicted) if r.snap_predicted is not none else '—' }}</td>
+        <td class="num" {% if r.pred_changed %}style="color:#7a1212"{% endif %}>
+          {{ '%.3f'|format(r.predicted_now) }}{% if r.pred_changed %} ⚠变{% endif %}
+        </td>
+        <td class="num">
+          {% if r.measurement is not none %}{{ '%.3f'|format(r.measurement) }}{% else %}
+            <span class="muted">未测</span>{% endif %}
+        </td>
+        <td>
+          {% if r.missing_action %}<span class="badge red">快照动作已删除</span>
+          {% elif r.measurement is none %}<span class="badge gray">待补测</span>
+          {% elif (r.measurement - r.predicted_now)|abs <= r.point.tolerance %}
+            <span class="badge green">一致 ✓</span>
+          {% else %}<span class="badge red">超差 ✗</span>{% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+
+  {% if not h.withdrawn %}
+  <h3>退回此记录</h3>
+  <p class="muted">退回仅把交接记录标记为作废，<b>不会删除任何复测值</b>；
+    师傅可继续补测/更正，待再次出现唯一解释时重新入账。</p>
+  <form method="post" action="{{ url_for('withdraw', hid=h.id) }}">
+    <input type="text" name="reason" placeholder="退回原因（可选）">
+    <button class="danger" type="submit"
+      onclick="return confirm('确认退回交接记录 #{{ h.id }}？复测数据会全部保留。')">
+      退回（保留复测）
+    </button>
+  </form>
+  {% else %}
+  <p>该记录已退回于 {{ h.withdrawn_at }}，原因：{{ h.withdraw_reason }}。
+     复测数据仍保留在系统中，可到核对页继续工作。</p>
+  {% endif %}
+  <p><a href="{{ url_for('index') }}">← 返回核对/交接页</a></p>
+</div>
+{% endblock %}

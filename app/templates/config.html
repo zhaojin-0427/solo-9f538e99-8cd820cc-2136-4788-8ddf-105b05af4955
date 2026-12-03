@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% block title %}基础配置 - 校圈交接{% endblock %}
+{% block body %}
+
+<div class="card">
+  <h2>测点（初读数 + 允许绝对误差） <span class="badge gray">配置 v{{ version }}</span></h2>
+  <p class="muted">任何测点/动作/增量改动都会使配置版本 +1，旧交接记录会被标记为待核对；复测数据不受影响。</p>
+  <table>
+    <thead><tr><th>名称</th><th class="num">初读数</th><th class="num">允许绝对误差</th><th>操作</th></tr></thead>
+    <tbody>
+    {% for p in points %}
+      <tr>
+        <form method="post" action="{{ url_for('update_point', pid=p.id) }}">
+        <td><input type="text" name="name" value="{{ p.name }}" required></td>
+        <td class="num"><input type="number" step="any" name="initial" value="{{ p.initial }}" required></td>
+        <td class="num"><input type="number" step="any" min="0" name="tolerance" value="{{ p.tolerance }}" required></td>
+        <td>
+          <button type="submit">保存</button>
+        </form>
+        <form class="inline" method="post" action="{{ url_for('delete_point', pid=p.id) }}"
+              onsubmit="return confirm('删除测点 {{ p.name }}？其复测历史一并删除。')">
+          <button class="danger" type="submit">删除</button>
+        </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <h3>新增测点</h3>
+  <form method="post" action="{{ url_for('create_point') }}">
+    <input type="text" name="name" placeholder="测点名称，如 P1-左侧" required>
+    <input type="number" step="any" name="initial" placeholder="初读数" required>
+    <input type="number" step="any" min="0" name="tolerance" placeholder="允许绝对误差" required>
+    <button type="submit">新增测点</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>辐条</h2>
+  <table>
+    <thead><tr><th>名称</th><th>动作数</th><th>操作</th></tr></thead>
+    <tbody>
+    {% for s in spokes %}
+      <tr>
+        <td>{{ s.name }}</td>
+        <td class="num">{{ actions | selectattr('spoke_id','equalto',s.id) | list | length }}</td>
+        <td>
+          <form class="inline" method="post" action="{{ url_for('delete_spoke', sid=s.id) }}"
+                onsubmit="return confirm('删除辐条 {{ s.name }} 及其全部动作？')">
+            <button class="danger" type="submit">删除</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <form method="post" action="{{ url_for('create_spoke') }}">
+    <input type="text" name="name" placeholder="辐条编号，如 S1" required>
+    <button type="submit">新增辐条</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>动作（按辐条 + 方向 + 半圈数，1..12）</h2>
+  {% if not spokes %}<p class="muted">请先新增辐条。</p>{% endif %}
+  <table>
+    <thead><tr><th>辐条</th><th>方向</th><th class="num">半圈数</th><th>操作</th></tr></thead>
+    <tbody>
+    {% for a in actions %}
+      <tr>
+        <td>{{ a.spoke_name }}</td><td>{{ a.direction }}</td>
+        <td class="num">{{ a.half_turns }}</td>
+        <td>
+          <form class="inline" method="post" action="{{ url_for('delete_action', aid=a.id) }}"
+                onsubmit="return confirm('删除该动作？')">
+            <button class="danger" type="submit">删除</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if spokes %}
+  <form method="post" action="{{ url_for('create_action') }}">
+    <select name="spoke_id" required>
+      {% for s in spokes %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}
+    </select>
+    <select name="direction" required>
+      {% for d in directions %}<option value="{{ d }}">{{ d }}</option>{% endfor %}
+    </select>
+    <input type="number" name="half_turns" min="1" max="12" value="1" required>
+    <button type="submit">新增动作</button>
+  </form>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>各动作对各测点的预计增量</h2>
+  {% if not actions or not points %}
+    <p class="muted">需要至少一个测点和一个动作。新动作的增量默认 0，请逐动作填写。</p>
+  {% else %}
+  {% for a in actions %}
+    <h3>{{ a|alabel }}</h3>
+    <form method="post" action="{{ url_for('update_deltas') }}">
+      <input type="hidden" name="action_id" value="{{ a.id }}">
+      <table>
+        <tr>
+          {% for p in points %}<th>{{ p.name }}</th>{% endfor %}
+        </tr>
+        <tr>
+          {% for p in points %}
+          <td><input type="number" step="any" name="delta_{{ p.id }}"
+                     value="{{ '%.3f'|format(delta[a.id][p.id]) }}" required></td>
+          {% endfor %}
+        </tr>
+      </table>
+      <button type="submit">保存该动作的增量</button>
+    </form>
+  {% endfor %}
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>复测更正历史（退回交接不会删除这些数据）</h2>
+  {% for p in points %}
+    <h3>{{ p.name }}</h3>
+    {% if history[p.id] %}
+    <table>
+      <thead><tr><th class="num">复测值</th><th>时间 (UTC)</th><th>录入人</th></tr></thead>
+      <tbody>
+      {% for h in history[p.id] %}
+        <tr><td class="num">{{ '%.3f'|format(h.value) }}</td>
+            <td class="small">{{ h.changed_at }}</td><td>{{ h.changed_by or '—' }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}<p class="muted">暂无复测。</p>{% endif %}
+  {% else %}<p class="muted">暂无测点。</p>{% endfor %}
+</div>
+{% endblock %}

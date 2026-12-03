@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}校圈交接核对{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header>
+  <h1>🛞 校圈交接核对台</h1>
+  <nav>
+    <a href="{{ url_for('index') }}">核对/交接</a>
+    <a href="{{ url_for('config') }}">基础配置</a>
+  </nav>
+  <div class="small">
+    {% if op %}
+      接班师傅：<b>{{ op }}</b>
+      <form class="inline" method="post" action="{{ url_for('clear_operator') }}">
+        <button class="ghost" type="submit">切换</button>
+      </form>
+    {% else %}
+      <form class="inline" method="post" action="{{ url_for('set_operator') }}">
+        <input type="text" name="name" placeholder="登记师傅姓名" required>
+        <button type="submit">登记</button>
+      </form>
+    {% endif %}
+  </div>
+</header>
+<main>
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for category, msg in messages %}
+      <div class="flash {{ category }}">{{ msg }}</div>
+    {% endfor %}
+  {% endwith %}
+  {% block body %}{% endblock %}
+</main>
+</body>
+</html>

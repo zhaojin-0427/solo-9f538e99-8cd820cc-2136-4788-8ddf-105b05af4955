@@ -1,0 +1,60 @@
+/* 校圈交接页样式，保持朴素可读 */
+* { box-sizing: border-box; }
+body {
+  margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei",
+    "Noto Sans CJK SC", sans-serif;
+  color: #1f2933; background: #f5f7fa; line-height: 1.55;
+}
+header {
+  background: #1d3557; color: #fff; padding: 14px 24px;
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+}
+header h1 { font-size: 18px; margin: 0; flex: 1; }
+header nav a {
+  color: #cdd9e5; text-decoration: none; margin-right: 16px; font-size: 14px;
+}
+header nav a:hover { color: #fff; text-decoration: underline; }
+main { max-width: 1180px; margin: 0 auto; padding: 20px 24px 60px; }
+h2 { font-size: 17px; border-left: 4px solid #1d3557; padding-left: 8px; }
+h3 { font-size: 15px; margin-top: 26px; }
+.card {
+  background: #fff; border: 1px solid #e1e7ef; border-radius: 8px;
+  padding: 16px 18px; margin-bottom: 18px;
+}
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { border: 1px solid #d6dde6; padding: 6px 9px; text-align: left; }
+th { background: #eef2f7; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+form.inline { display: inline; }
+input[type=text], input[type=number], select, textarea {
+  padding: 5px 8px; border: 1px solid #b8c2cc; border-radius: 5px;
+  font-size: 13.5px; min-width: 90px;
+}
+input[type=number] { width: 110px; }
+button, .btn {
+  background: #1d3557; color: #fff; border: 0; border-radius: 5px;
+  padding: 6px 14px; font-size: 13.5px; cursor: pointer;
+}
+button.danger { background: #9b2226; }
+button.ghost { background: #6c757d; }
+.flash { padding: 9px 14px; border-radius: 6px; margin-bottom: 10px; font-size: 14px; }
+.flash.ok { background: #d8f3dc; color: #1b4332; }
+.flash.warn { background: #fff3bf; color: #664d03; }
+.flash.err { background: #ffd6d6; color: #7a1212; }
+.badge {
+  display: inline-block; padding: 1px 8px; border-radius: 10px;
+  font-size: 12px; font-weight: 600;
+}
+.badge.green { background: #d8f3dc; color: #1b4332; }
+.badge.gray { background: #e9ecef; color: #495057; }
+.badge.red { background: #ffd6d6; color: #7a1212; }
+.badge.blue { background: #d0ebff; color: #1864ab; }
+.muted { color: #6c757d; font-size: 12.5px; }
+.row-flex { display: flex; gap: 18px; flex-wrap: wrap; }
+.row-flex > div { flex: 1; min-width: 280px; }
+.candidate-empty { font-style: italic; color: #495057; }
+.disc { background: #fff9db; outline: 2px solid #f59f00; }
+.stale { background: #fff4e6; border: 1px solid #f76707; border-radius: 8px;
+  padding: 12px 16px; margin-bottom: 16px; }
+code { background: #eef2f7; padding: 1px 5px; border-radius: 4px; }
+.small { font-size: 12.5px; }

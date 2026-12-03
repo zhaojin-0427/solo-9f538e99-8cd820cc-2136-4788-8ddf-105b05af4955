@@ -1,0 +1,16 @@
+services:
+  wheel-handover:
+    build: .
+    image: wheel-handover:latest
+    container_name: wheel-handover
+    ports:
+      - "8000:8000"
+    volumes:
+      - wheel-data:/app/data
+    environment:
+      WHEEL_DB: /app/data/wheel.db
+      SECRET_KEY: change-me-in-production
+    restart: unless-stopped
+
+volumes:
+  wheel-data:

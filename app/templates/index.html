@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% block body %}
+
+{% if config_stale %}
+<div class="stale">
+  ⚠️ 基础数据（测点/动作/预计增量）已被修改，配置版本现为 <b>v{{ version }}</b>，
+  存在版本更旧的未退回交接记录。请到对应交接记录页核对，或由入账师傅退回重做。
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>① 复测录入 / 更正（逐点，核对期间随时可存）</h2>
+  {% if not points %}
+    <p class="muted">还没有测点，先到「基础配置」录入测点与动作。</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr>
+        <th>测点</th><th class="num">初读数</th><th class="num">允许绝对误差</th>
+        <th class="num">当前复测</th><th>复测值录入</th><th></th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for p in points %}
+      <tr {% if p.id == disc_id %}class="disc" title="建议优先补测此点"{% endif %}>
+        <td>{{ p.name }}{% if p.id == disc_id %} <span class="badge red">建议测此点</span>{% endif %}</td>
+        <td class="num">{{ '%.3f'|format(p.initial) }}</td>
+        <td class="num">±{{ '%.3f'|format(p.tolerance) }}</td>
+        <td class="num">
+          {% if p.id in measurements %}
+            <b>{{ '%.3f'|format(measurements[p.id]) }}</b>
+          {% else %}<span class="muted">未测</span>{% endif %}
+        </td>
+        <td>
+          <form class="inline" method="post" action="{{ url_for('save_measurement') }}">
+            <input type="hidden" name="point_id" value="{{ p.id }}">
+            <input type="number" step="any" name="value" required
+                   placeholder="复测读数"
+                   value="{{ measurements[p.id] if p.id in measurements else '' }}">
+            <button type="submit" {% if not op %}disabled title="请先登记师傅姓名"{% endif %}>
+              {{ '更正' if p.id in measurements else '入账' }}
+            </button>
+          </form>
+        </td>
+        <td class="muted">观测增量 {{ '%+.3f'|format(measurements[p.id] - p.initial) if p.id in measurements else '—' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if not op %}<p class="muted">未登记师傅姓名，复测入账按钮已禁用；页面上的组合分析仍可查看。</p>{% endif %}
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>② 能解释当前复测的动作组合
+    <span class="badge {% if result.candidates|length == 1 %}green{% elif result.candidates|length == 0 %}red{% else %}blue{% endif %}">
+      共 {{ result.candidates|length }} 组
+    </span>
+    <span class="muted">（至多 3 根辐条、每根至多 1 个动作；增量相加；含“没动过”）</span>
+  </h2>
+
+  {% if result.truncated %}
+    <div class="flash err">组合规模过大，枚举被截断，结果可能不完整，请减少动作数量。</div>
+  {% endif %}
+
+  {% if result.candidates|length == 0 %}
+    <p class="flash err">没有任何动作组合（含没动过）能解释当前复测——请检查读数或预计增量。</p>
+  {% endif %}
+
+  {% if result.candidates|length > 300 %}
+    <p class="muted">候选过多，下表只显示前 300 组；先补测以缩小范围。</p>
+  {% endif %}
+
+  {% for c in result.candidates[:300] %}
+    {% set label_parts = [] %}
+    {% for aid in c.actions %}{% set a = actions | selectattr('id','equalto',aid) | first %}
+      {% if a %}{% set _ = label_parts.append(a|alabel) %}{% endif %}
+    {% endfor %}
+    <div class="card" style="margin-bottom:10px;">
+      <b>组合 #{{ loop.index }}：</b>
+      {% if label_parts %}{{ label_parts | join('；') }}
+      {% else %}<span class="candidate-empty">没动过（空组合）</span>{% endif %}
+      <span class="muted">｜涉及辐条 {{ c.spoke_ids|length }} 根</span>
+      <table style="margin-top:8px;">
+        <tr>
+          <th>测点</th>
+          {% for p in points %}<th class="num">{{ p.name }}</th>{% endfor %}
+        </tr>
+        <tr>
+          <td>该组合预测读数</td>
+          {% for p in points %}
+            <td class="num {% if p.id in result.measured_points %}
+              {% if p.id in c.fits %}style="color:#1b4332"{% else %}style="color:#7a1212"{% endif %}{% endif %}">
+              {{ '%.3f'|format(c.predicted[p.id]) }}
+              {% if p.id in result.measured_points %}
+                {% if p.id in c.fits %}✓{% else %}✗{% endif %}
+              {% endif %}
+            </td>
+          {% endfor %}
+        </tr>
+        <tr>
+          <td>实测 / 初读</td>
+          {% for p in points %}
+            <td class="num">
+              {% if p.id in measurements %}{{ '%.3f'|format(measurements[p.id]) }}
+              (±{{ '%.3f'|format(p.tolerance) }}){% else %}<span class="muted">未测</span>{% endif %}
+            </td>
+          {% endfor %}
+        </tr>
+      </table>
+    </div>
+  {% endfor %}
+</div>
+
+<div class="card">
+  <h2>③ 下一步测哪里？</h2>
+  {% if result.candidates|length < 2 %}
+    <p class="muted">
+      {% if result.candidates|length == 1 %}当前只剩唯一解释，可直接记入交接（见下）。
+      {% else %}当前无合理解释，无需再排组合。{% endif %}
+    </p>
+  {% elif disc_id is not none %}
+    {% set dp = points | selectattr('id','equalto',disc_id) | first %}
+    <p>✅ 建议优先补测 <b>{{ dp.name }}</b>：
+      无论该点测到什么值，都能排除至少一组现有候选（各候选在该点的可接受区间没有公共交集）。</p>
+  {% else %}
+    <p>🟡 找不到“无论测到什么值都能排除一组”的未测点：
+      每个未测点上，所有候选的可接受区间都存在公共读数。请按经验任选未测点补测，
+      测后组合数通常仍会下降。</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>④ 记入交接记录</h2>
+  {% if result.candidates|length == 1 %}
+    <p>当前模型与复测下恰有 <b>1</b> 组解释，师傅 <b>{{ op or '（未登记）' }}</b>
+      可将自己看到的这组唯一解释入账：</p>
+    <form method="post" action="{{ url_for('create_handover') }}">
+      <textarea name="note" rows="2" cols="60" placeholder="备注（可选）：手感、异响、现场情况…"></textarea><br>
+      <button type="submit" {% if not op %}disabled title="请先登记师傅姓名"{% endif %}>
+        记入交接（入账时快照，配置 v{{ version }}）
+      </button>
+    </form>
+  {% else %}
+    <p class="muted">只有当候选恰好为 1 组时才允许入账，当前为
+      {{ result.candidates|length }} 组，按钮不开放。</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>⑤ 交接记录</h2>
+  {% if not handovers %}<p class="muted">暂无交接记录。</p>{% else %}
+  <table>
+    <thead><tr>
+      <th>#</th><th>师傅</th><th>组合</th><th>入账配置版本</th>
+      <th>入账时间</th><th>状态</th><th>操作</th>
+    </tr></thead>
+    <tbody>
+    {% for h in handovers %}
+      <tr>
+        <td>{{ h.id }}</td>
+        <td>{{ h.operator_name }}</td>
+        <td>{{ h.preview }}</td>
+        <td class="num">v{{ h.config_version }}{% if h.config_version != version %}
+          <span class="badge red">旧版本</span>{% endif %}</td>
+        <td class="small">{{ h.created_at }}</td>
+        <td>
+          {% if h.withdrawn %}<span class="badge gray">已退回</span>
+          {% elif h.config_version != version %}<span class="badge red">待核对</span>
+          {% else %}<span class="badge green">有效</span>{% endif %}
+        </td>
+        <td><a href="{{ url_for('handover_detail', hid=h.id) }}">打开核对 →</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endblock %}
