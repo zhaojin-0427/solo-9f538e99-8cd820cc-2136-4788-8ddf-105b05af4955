@@ -88,6 +88,37 @@ def create_app(db_path: str | None = None) -> Flask:
 
     app.jinja_env.filters["alabel"] = lambda a: action_label(a)
 
+    def safe_redirect(target, fallback="index"):
+        """只允许站内相对路径跳转，防开放重定向。"""
+        if target and target.startswith("/") and not target.startswith("//"):
+            return redirect(target)
+        return redirect(url_for(fallback))
+
+    def calibration_label(row):
+        """calibration 行（含 LEFT JOIN 的动作字段）转名称。"""
+        if row["action_missing"]:
+            return f"动作#{row['action_id']}(已删除)"
+        return (f"{row['spoke_name']}·{row['direction']}·"
+                f"{row['half_turns']}半圈")
+
+    def calibration_view(cal):
+        """组装标定页/核对页共用的试拧判定与增量对照数据。"""
+        points, actions, delta, measurements, spokes, version = current_state()
+        action = next((a for a in actions if a["id"] == cal["action_id"]), None)
+        trial = solver.trial_results(points, cal["readings"])
+        stale = cal["config_version"] != version
+        old_deltas = (
+            dict(delta.get(cal["action_id"], {})) if action is not None else {}
+        )
+        # 新增点（试拧之后才建的测点）在旧矩阵里没有行，按 0 处理并提示
+        return {
+            "points": points, "actions": actions, "delta": delta,
+            "measurements": measurements, "version": version,
+            "action": action, "trial": trial, "stale": stale,
+            "old_deltas": old_deltas,
+            "adopt_meas": json.loads(cal["adopt_meas"]) if cal["adopt_meas"] else None,
+        }
+
     def snapshot_preview(snap):
         """把快照里的 action id 尽量翻译成当前名称（动作可能已删）。"""
         amap = {a["id"]: a for a in store.list_actions(g.db)}
@@ -263,7 +294,236 @@ def create_app(db_path: str | None = None) -> Flask:
                 flash(f"复测已更正：{old} → {value}，旧值保留在历史中。", "ok")
         except ValueError as e:
             flash(str(e), "warn")
-        return redirect(url_for("index"))
+        return safe_redirect(request.form.get("next"), "index")
+
+    # ---------- 试拧标定 ----------
+    @app.route("/calibrations")
+    def calibrations():
+        points, actions, delta, measurements, spokes, version = current_state()
+        cals = store.list_calibrations(g.db)
+        drafts = []
+        for c in cals:
+            d = dict(c)
+            d["label"] = calibration_label(c)
+            d["stale"] = c["config_version"] != version and c["status"] == "draft"
+            drafts.append(d)
+        return render_template(
+            "calibrations.html",
+            op=operator(), points=points, actions=actions,
+            spokes=spokes, version=version, cals=drafts,
+        )
+
+    @app.post("/calibrations")
+    def create_calibration():
+        if not require_operator():
+            return redirect(url_for("calibrations"))
+        try:
+            action_id = parse_int("action_id", "动作")
+            action = next((a for a in store.list_actions(g.db)
+                           if a["id"] == action_id), None)
+            if action is None:
+                raise ValueError("请选择一个已有辐条动作")
+            existing = store.open_draft(g.db, action_id)
+            if existing is not None:
+                flash("该动作已有进行中的试拧标定，请继续完成或退回后再新建。",
+                      "warn")
+                return redirect(url_for("calibration_detail",
+                                        cid=existing["id"]))
+            cid = store.create_calibration(
+                g.db, action_id, operator(),
+                store.get_config_version(g.db),
+            )
+            flash(
+                f"试拧标定 #{cid} 已开始（动作：{action_label(action)}）。"
+                "逐点记录拧前、拧后、拧回原位读数；试拧读数不计入复测。",
+                "ok",
+            )
+            return redirect(url_for("calibration_detail", cid=cid))
+        except ValueError as e:
+            flash(str(e), "warn")
+            return redirect(url_for("calibrations"))
+
+    @app.route("/calibrations/<int:cid>")
+    def calibration_detail(cid):
+        cal = store.get_calibration(g.db, cid)
+        if cal is None:
+            abort(404)
+        view = calibration_view(cal)
+        return render_template(
+            "calibration_detail.html",
+            op=operator(), cal=cal, label=calibration_label(cal),
+            **view,
+        )
+
+    @app.post("/calibrations/<int:cid>/readings")
+    def save_calibration_reading(cid):
+        if not require_operator():
+            return redirect(url_for("calibrations"))
+        cal = store.get_calibration(g.db, cid)
+        if cal is None:
+            abort(404)
+        if cal["status"] != "draft":
+            flash("该标定已入账或已退回，读数只读。", "warn")
+            return redirect(url_for("calibration_detail", cid=cid))
+        try:
+            pid = parse_int("point_id", "测点")
+            # 三个读数允许部分为空（师傅逐点补录），但填了就必须是数字
+            vals = {}
+            for field, label in (("before", "拧前读数"),
+                                 ("after", "拧后读数"),
+                                 ("restored", "拧回读数")):
+                raw = request.form.get(field, "").strip()
+                if raw == "":
+                    vals[field] = None
+                    continue
+                try:
+                    vals[field] = float(raw)
+                except ValueError as exc:
+                    raise ValueError(f"{label}必须是数字") from exc
+            store.update_calibration_reading(
+                g.db, cid, pid, vals["before"], vals["after"], vals["restored"]
+            )
+            flash(f"测点 #{pid} 的试拧读数已保存（不计入复测）。", "ok")
+        except ValueError as e:
+            flash(str(e), "warn")
+        return redirect(url_for("calibration_detail", cid=cid))
+
+    @app.post("/calibrations/<int:cid>/adopt")
+    def adopt_calibration(cid):
+        if not require_operator():
+            return redirect(url_for("calibrations"))
+        cal = store.get_calibration(g.db, cid)
+        if cal is None:
+            abort(404)
+        if cal["status"] != "draft":
+            flash("只有进行中的草稿标定可以入账。", "warn")
+            return redirect(url_for("calibration_detail", cid=cid))
+        view = calibration_view(cal)
+        if view["stale"]:
+            flash("试拧期间测点或动作配置有变，本次试拧已过期，请重新试拧。",
+                  "err")
+            return redirect(url_for("calibration_detail", cid=cid))
+        if not view["trial"]["adoptable"]:
+            flash("读数未齐全或存在复位超差点，不能采用标定；请补录或重新试拧。",
+                  "err")
+            return redirect(url_for("calibration_detail", cid=cid))
+        new_deltas = view["trial"]["trial_deltas"]
+        version = store.adopt_calibration(
+            g.db, cid, new_deltas, view["old_deltas"],
+            dict(view["measurements"]), view["version"],
+        )
+        flash(
+            f"标定 #{cid} 已入账：该动作在 {len(new_deltas)} 个测点的预计增量"
+            "已按（拧后−拧前）整体替换，配置版本 +1；试拧读数仍不计入复测。",
+            "ok",
+        )
+        return redirect(url_for("calibration_check", cid=cid))
+
+    @app.post("/calibrations/<int:cid>/withdraw")
+    def withdraw_calibration(cid):
+        if not require_operator():
+            return redirect(url_for("calibrations"))
+        cal = store.get_calibration(g.db, cid)
+        if cal is None:
+            abort(404)
+        if cal["status"] == "withdrawn":
+            flash("该标定已退回，无需重复操作。", "warn")
+            return redirect(url_for("calibration_detail", cid=cid))
+        reason = request.form.get("reason", "").strip() or "师傅主动退回"
+        store.withdraw_calibration(g.db, cid, reason)
+        # 退回标定：生效中的增量与已存复测全部保留
+        flash(
+            f"标定 #{cid} 已退回（原因：{reason}）；"
+            "当前生效中的预计增量和全部复测值均保留不变。", "ok"
+        )
+        return redirect(url_for("calibration_detail", cid=cid))
+
+    @app.route("/calibrations/<int:cid>/check")
+    def calibration_check(cid):
+        cal = store.get_calibration(g.db, cid)
+        if cal is None:
+            abort(404)
+        view = calibration_view(cal)
+        points, actions = view["points"], view["actions"]
+        action = view["action"]
+        measurements = view["measurements"]
+        delta = view["delta"]
+
+        compare = None
+        if action is not None:
+            # 新矩阵取该标定留痕的最新 new_delta（再确认后也不变），
+            # 旧矩阵取留痕中的 old_delta 重建，保证对照始终基于入账那一批。
+            hist = cal["delta_history"]
+            point_ids = [p["id"] for p in points]
+            new_deltas = {pid: 0.0 for pid in point_ids}
+            old_deltas = {pid: None for pid in point_ids}
+            for h in hist:
+                if h["point_id"] in new_deltas:
+                    new_deltas[h["point_id"]] = h["new_delta"]
+                    old_deltas[h["point_id"]] = h["old_delta"]
+            base_delta = {aid: dict(per) for aid, per in delta.items()}
+            # 用留痕旧值还原入账前矩阵（新增点无留痕，按当前值/0）
+            if cal["action_id"] in base_delta:
+                for pid in point_ids:
+                    if old_deltas[pid] is not None:
+                        base_delta[cal["action_id"]][pid] = old_deltas[pid]
+            compare = solver.compare_delta_variants(
+                points, actions, base_delta, cal["action_id"],
+                new_deltas, measurements,
+            )
+            # 逐点新旧增量 + 试拧差值对照
+            trial = view["trial"]
+            rows = []
+            for p in points:
+                pid = p["id"]
+                rows.append({
+                    "point": p,
+                    "old_delta": old_deltas.get(pid),
+                    "new_delta": new_deltas.get(pid),
+                    "trial_delta": trial["trial_deltas"].get(pid),
+                })
+        else:
+            rows = []
+
+        # adopt_meas 的键来自 JSON（字符串），统一转 int 后比较
+        adopt_meas = {int(k): v for k, v in (view["adopt_meas"] or {}).items()}
+        meas_changed = (
+            any(measurements.get(pid) != val for pid, val in adopt_meas.items())
+            or any(pid not in adopt_meas for pid in measurements)
+        )
+
+        return render_template(
+            "calibration_check.html",
+            op=operator(), cal=cal, label=calibration_label(cal),
+            compare=compare, rows=rows, meas_changed=meas_changed,
+            adopt_meas=adopt_meas, measurements=measurements,
+            points=points, version=view["version"],
+        )
+
+    @app.post("/calibrations/<int:cid>/reconfirm")
+    def reconfirm_calibration(cid):
+        """新复测先入账后：按最新读数重算对照，并保留试拧读数请师傅再确认。"""
+        if not require_operator():
+            return redirect(url_for("calibrations"))
+        cal = store.get_calibration(g.db, cid)
+        if cal is None:
+            abort(404)
+        if cal["status"] != "adopted":
+            flash("只有已入账的标定可以再确认。", "warn")
+            return redirect(url_for("calibration_detail", cid=cid))
+        view = calibration_view(cal)
+        # 增量以留痕中的最新 new_delta 为准（试拧读数本身没变）
+        hist = cal["delta_history"]
+        new_deltas, old_deltas = {}, {}
+        for h in hist:
+            new_deltas[h["point_id"]] = h["new_delta"]
+            old_deltas[h["point_id"]] = h["old_delta"]
+        store.reconfirm_calibration(
+            g.db, cid, new_deltas, old_deltas, dict(view["measurements"])
+        )
+        flash("已按最新复测重算对照并记录本次确认；试拧读数原样保留，增量未改动。",
+              "ok")
+        return redirect(url_for("calibration_check", cid=cid))
 
     # ---------- 交接记录 ----------
     @app.post("/handovers")

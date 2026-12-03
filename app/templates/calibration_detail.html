@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}试拧标定 #{{ cal.id }}{% endblock %}
+{% block body %}
+
+<div class="card">
+  <h2>试拧标定 #{{ cal.id }}：{{ label }}
+    {% if cal.status == 'draft' %}
+      {% if stale %}<span class="badge red">配置已变，需重新试拧</span>
+      {% else %}<span class="badge blue">进行中</span>{% endif %}
+    {% elif cal.status == 'adopted' %}<span class="badge green">已入账</span>
+    {% else %}<span class="badge gray">已退回（{{ cal.withdraw_reason }}）</span>{% endif %}
+  </h2>
+  <p class="small muted">
+    发起师傅：{{ cal.created_by }} ｜ 开始时间：{{ cal.created_at }}
+    ｜ 试拧时配置版本：v{{ cal.config_version }}，当前：v{{ version }}
+  </p>
+  {% if cal.status == 'draft' and stale %}
+  <div class="stale">
+    ⚠️ <b>试拧期间测点或动作配置有变</b>（配置版本 v{{ cal.config_version }} → v{{ version }}）：
+    旧试拧读数已过期，<b>不能采用</b>，请重新试拧。可退回本草稿后对该动作新建标定；
+    已录读数保留在本页供查看。
+  </div>
+  {% endif %}
+  {% if cal.status == 'adopted' %}
+  <p><a class="btn" href="{{ url_for('calibration_check', cid=cal.id) }}">
+    前往核对页（同一批复测对比新旧增量）→</a></p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>逐点试拧读数（拧前 → 拧后 → 拧回原位）</h2>
+  <p class="muted">
+    试拧读数只用于标定，<b>不会写入复测</b>。每点三个读数齐全后自动显示试拧差值
+    （拧后−拧前）与复位偏差（|拧回−拧前|）；复位偏差不超过该点容差才算复位合格。
+  </p>
+  <table>
+    <thead><tr>
+      <th>测点</th><th class="num">容差</th>
+      <th class="num">拧前</th><th class="num">拧后</th><th class="num">拧回原位</th>
+      <th class="num">试拧差值<br>(拧后−拧前)</th>
+      <th class="num">复位偏差<br>|拧回−拧前|</th>
+      <th>复位判定</th>{% if cal.status == 'draft' %}<th></th>{% endif %}
+    </tr></thead>
+    <tbody>
+    {% for r in trial.rows %}
+      {% set rd = cal.readings | selectattr('point_id','equalto',r.point.id) | first %}
+      <tr>
+        <td>{{ r.point.name }}</td>
+        <td class="num">±{{ '%.3f'|format(r.point.tolerance) }}</td>
+        {% if cal.status == 'draft' %}
+        <form method="post" action="{{ url_for('save_calibration_reading', cid=cal.id) }}">
+          <input type="hidden" name="point_id" value="{{ r.point.id }}">
+          <td class="num"><input type="number" step="any" name="before"
+            value="{{ r.before if r.before is not none else '' }}" placeholder="拧前"></td>
+          <td class="num"><input type="number" step="any" name="after"
+            value="{{ r.after if r.after is not none else '' }}" placeholder="拧后"></td>
+          <td class="num"><input type="number" step="any" name="restored"
+            value="{{ r.restored if r.restored is not none else '' }}" placeholder="拧回"></td>
+          <td class="num">
+            {% if r.trial_delta is not none %}{{ '%+.3f'|format(r.trial_delta) }}
+            {% else %}<span class="muted">待读数齐全</span>{% endif %}</td>
+          <td class="num">
+            {% if r.reset_gap is not none %}{{ '%.3f'|format(r.reset_gap) }}
+            {% else %}<span class="muted">—</span>{% endif %}</td>
+          <td>
+            {% if r.reset_gap is none %}<span class="badge gray">待录</span>
+            {% elif r.reset_ok %}<span class="badge green">合格 ✓</span>
+            {% else %}<span class="badge red">复位超差 ✗</span>{% endif %}
+            {% if r.missing %}<div class="small muted">缺：{{ r.missing|join('、') }}</div>{% endif %}
+          </td>
+          <td><button type="submit" {% if not op %}disabled title="请先登记师傅姓名"{% endif %}>
+            保存该点</button></td>
+        </form>
+        {% else %}
+          <td class="num">{{ '%.3f'|format(r.before) if r.before is not none else '—' }}</td>
+          <td class="num">{{ '%.3f'|format(r.after) if r.after is not none else '—' }}</td>
+          <td class="num">{{ '%.3f'|format(r.restored) if r.restored is not none else '—' }}</td>
+          <td class="num">
+            {% if r.trial_delta is not none %}{{ '%+.3f'|format(r.trial_delta) }}{% else %}—{% endif %}</td>
+          <td class="num">
+            {% if r.reset_gap is not none %}{{ '%.3f'|format(r.reset_gap) }}{% else %}—{% endif %}</td>
+          <td>
+            {% if r.reset_gap is none %}<span class="badge gray">未录全</span>
+            {% elif r.reset_ok %}<span class="badge green">合格 ✓</span>
+            {% else %}<span class="badge red">复位超差 ✗</span>{% endif %}</td>
+        {% endif %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if cal.status == 'draft' %}
+<div class="card">
+  <h2>采用标定</h2>
+  {% if not trial.complete %}
+    <p class="flash warn">还有测点读数未录全，暂不能采用。</p>
+  {% elif not trial.all_reset_ok %}
+    <p class="flash err">存在复位超差点（|拧回−拧前| 大于该点容差），不能采用；请重新试拧。</p>
+  {% elif stale %}
+    <p class="flash err">试拧期间配置已变化，不能采用，请重新试拧。</p>
+  {% else %}
+    <p class="flash ok">
+      读数齐全且各点复位均在容差内。采用后将用下表试拧差值<b>一次替换</b>动作
+      「{{ label }}」在全部 {{ trial.rows|length }} 个测点的预计增量（配置版本 +1）。
+    </p>
+    <table>
+      <tr><th>测点</th><th class="num">当前预计增量(旧)</th><th class="num">试拧差值(新)</th></tr>
+      {% for r in trial.rows %}
+      <tr><td>{{ r.point.name }}</td>
+        <td class="num">{{ '%+.3f'|format(old_deltas.get(r.point.id, 0.0)) }}</td>
+        <td class="num"><b>{{ '%+.3f'|format(r.trial_delta) }}</b></td></tr>
+      {% endfor %}
+    </table>
+    <form method="post" action="{{ url_for('adopt_calibration', cid=cal.id) }}" style="margin-top:10px;">
+      <button type="submit"
+        onclick="return confirm('确认用试拧差值整体替换该动作的预计增量？')"
+        {% if not op %}disabled title="请先登记师傅姓名"{% endif %}>
+        采用标定并查看核对页
+      </button>
+    </form>
+  {% endif %}
+
+  <h3>退回本草稿</h3>
+  <p class="muted">退回仅作废本试拧记录；不影响任何预计增量与复测数据。</p>
+  <form method="post" action="{{ url_for('withdraw_calibration', cid=cal.id) }}">
+    <input type="text" name="reason" placeholder="退回原因（可选）">
+    <button class="danger" type="submit">退回标定</button>
+  </form>
+</div>
+{% endif %}
+
+<p><a href="{{ url_for('calibrations') }}">← 返回试拧标定列表</a></p>
+{% endblock %}

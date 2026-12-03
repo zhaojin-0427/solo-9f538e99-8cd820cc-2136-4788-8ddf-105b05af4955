@@ -223,3 +223,86 @@ def discriminating_point(points, actions, delta, result):
 
 def expected_reading(point, combo_delta_sum):
     return point["initial"] + combo_delta_sum
+
+
+# ---------- 试拧标定（纯函数） ----------
+
+def trial_results(points, readings):
+    """逐点判定试拧读数是否齐全、复位是否超差，并计算试拧差值。
+
+    points:   测点列表（含 id/name/tolerance）
+    readings: [{point_id, before_value, after_value, restored_value}, ...]
+
+    返回 dict：
+      complete          三点读数是否全部非空
+      rows: 每点 {point, before, after, restored, trial_delta,
+                  reset_gap, reset_ok(=gap<=tol), missing:[...]}
+      trial_deltas: {point_id: after - before}（齐全时才有意义）
+      all_reset_ok     齐全且每点复位差 <= 该点容差
+      adoptable        complete and all_reset_ok
+    """
+    rmap = {r["point_id"]: r for r in readings}
+    rows = []
+    complete = True
+    all_reset_ok = True
+    trial_deltas = {}
+    for p in points:
+        r = rmap.get(p["id"])
+        before = r["before_value"] if r else None
+        after = r["after_value"] if r else None
+        restored = r["restored_value"] if r else None
+        missing = [
+            label for label, v in (
+                ("拧前", before), ("拧后", after), ("拧回", restored))
+            if v is None
+        ]
+        if missing:
+            complete = False
+        trial_delta = (after - before) if (before is not None
+                                           and after is not None) else None
+        reset_gap = (abs(restored - before)
+                     if (before is not None and restored is not None) else None)
+        reset_ok = (reset_gap is not None
+                    and reset_gap <= p["tolerance"] + EPS)
+        if reset_gap is not None and not reset_ok:
+            all_reset_ok = False
+        if trial_delta is not None:
+            trial_deltas[p["id"]] = trial_delta
+        rows.append({
+            "point": p, "before": before, "after": after,
+            "restored": restored, "missing": missing,
+            "trial_delta": trial_delta, "reset_gap": reset_gap,
+            "reset_ok": reset_ok,
+        })
+    return {
+        "complete": complete,
+        "rows": rows,
+        "trial_deltas": trial_deltas,
+        "all_reset_ok": all_reset_ok,
+        "adoptable": complete and all_reset_ok,
+    }
+
+
+def compare_delta_variants(points, actions, base_delta, override_action,
+                           override_deltas, measurements):
+    """用同一批复测，对比新旧两套增量各能解释几组动作组合。
+
+    base_delta:       当前（旧）全矩阵 {action_id: {point_id: value}}
+    override_action:  被标定的动作 id
+    override_deltas:  试拧得到的该动作新增量 {point_id: value}（新矩阵）
+    返回 {"old": {"count", "keys"}, "new": {...}}，keys 为排序后的动作元组集合。
+    """
+    new_delta = {
+        aid: dict(per) for aid, per in base_delta.items()
+    }
+    new_delta[override_action] = {
+        pid: override_deltas.get(pid, 0.0) for pid in
+        (p["id"] for p in points)
+    }
+
+    def summarize(delta):
+        result = explain(points, actions, delta, measurements)
+        keys = {tuple(sorted(c["actions"])) for c in result["candidates"]}
+        return {"count": len(keys), "keys": keys, "result": result}
+
+    return {"old": summarize(base_delta), "new": summarize(new_delta)}

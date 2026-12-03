@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}试拧标定 - 校圈交接{% endblock %}
+{% block body %}
+
+<div class="card">
+  <h2>试拧标定 <span class="badge gray">配置 v{{ version }}</span></h2>
+  <p class="muted">
+    预计增量拿不准时，选一个<b>已有辐条动作</b>做一次试拧标定：
+    逐点记录<b>拧前 / 拧后 / 拧回原位</b>三个读数。试拧读数独立保存，<b>不计入复测</b>。
+    读数齐全且每点复位后与拧前相差不超过该点容差，才能采用；
+    采用时按「拧后 − 拧前」的差值<b>一次替换该动作在所有测点的预计增量</b>。
+  </p>
+  {% if not actions or not points %}
+    <p class="flash warn">需要至少一个测点和一个动作，先到「基础配置」维护。</p>
+  {% else %}
+  <form method="post" action="{{ url_for('create_calibration') }}">
+    <select name="action_id" required>
+      {% for a in actions %}<option value="{{ a.id }}">{{ a|alabel }}</option>{% endfor %}
+    </select>
+    <button type="submit" {% if not op %}disabled title="请先登记师傅姓名"{% endif %}>
+      开始试拧标定
+    </button>
+    {% if not op %}<span class="muted">未登记师傅姓名，按钮禁用。</span>{% endif %}
+  </form>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>标定记录</h2>
+  {% if not cals %}<p class="muted">暂无试拧标定。</p>{% else %}
+  <table>
+    <thead><tr>
+      <th>#</th><th>动作</th><th>状态</th><th>试拧时版本</th>
+      <th>发起人</th><th>时间</th><th>操作</th>
+    </tr></thead>
+    <tbody>
+    {% for c in cals %}
+      <tr>
+        <td>{{ c.id }}</td>
+        <td>{{ c.label }}</td>
+        <td>
+          {% if c.status == 'draft' %}
+            {% if c.stale %}<span class="badge red">草稿·配置已变，需重新试拧</span>
+            {% else %}<span class="badge blue">进行中</span>{% endif %}
+          {% elif c.status == 'adopted' %}<span class="badge green">已入账</span>
+          {% else %}<span class="badge gray">已退回</span>{% endif %}
+        </td>
+        <td class="num">v{{ c.config_version }}
+          {% if c.config_version != version and c.status == 'draft' %}
+            <span class="badge red">当前 v{{ version }}</span>{% endif %}</td>
+        <td>{{ c.created_by }}</td>
+        <td class="small">{{ c.created_at }}</td>
+        <td>
+          {% if c.status == 'adopted' %}
+            <a href="{{ url_for('calibration_check', cid=c.id) }}">打开核对页 →</a>
+          {% else %}
+            <a href="{{ url_for('calibration_detail', cid=c.id) }}">打开 →</a>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endblock %}

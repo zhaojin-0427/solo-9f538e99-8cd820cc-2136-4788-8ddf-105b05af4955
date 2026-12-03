@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% block title %}标定核对 #{{ cal.id }}{% endblock %}
+{% block body %}
+
+<div class="card">
+  <h2>标定核对 #{{ cal.id }}：{{ label }}
+    {% if cal.status == 'adopted' %}<span class="badge green">已入账，增量生效中</span>
+    {% else %}<span class="badge gray">{{ cal.status }}</span>{% endif %}
+  </h2>
+  <p class="small muted">
+    入账师傅：{{ cal.created_by }} ｜ 入账时间：{{ cal.adopted_at or '—' }}
+    ｜ 入账配置版本：v{{ cal.config_version }}，当前：v{{ version }}
+    {% if cal.reconfirmed_at %}｜ 最近再确认：{{ cal.reconfirmed_at }}{% endif %}
+  </p>
+  {% if meas_changed %}
+  <div class="stale">
+    ⚠️ <b>入账后复测有新增或更正</b>。下方对照已按<b>最新复测</b>实时重算；
+    试拧读数原样保留。确认无误后请点「按最新复测再确认」留痕；
+    若对照结果不再合理，可退回标定（<b>生效中的增量与已存复测都会保留</b>）。
+    <form method="post" action="{{ url_for('reconfirm_calibration', cid=cal.id) }}" class="inline">
+      <button type="submit" style="margin-top:8px;"
+        {% if not op %}disabled title="请先登记师傅姓名"{% endif %}>
+        按最新复测再确认
+      </button>
+    </form>
+  </div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>① 同一批复测下：新旧增量各能解释几组动作</h2>
+  {% if compare %}
+  <table>
+    <thead><tr><th>增量版本</th><th class="num">能解释的动作组合数</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>旧预计增量（标定前）</td>
+        <td class="num"><b>{{ compare.old.count }}</b> 组</td>
+        <td class="muted">基于入账留痕的旧值还原</td>
+      </tr>
+      <tr>
+        <td>新预计增量（试拧差值）</td>
+        <td class="num"><b>{{ compare.new.count }}</b> 组</td>
+        <td class="muted">
+          {% if compare.new.count < compare.old.count %}解释组合更少，区分度提升 ✓
+          {% elif compare.new.count == compare.old.count %}组合数不变
+          {% else %}组合数变多，请关注增量合理性{% endif %}
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  {% if not measurements %}<p class="muted">当前还没有任何复测，新旧矩阵下全部组合都成立；
+    补录复测后本页会自动重新对照。</p>{% endif %}
+  {% else %}
+  <p class="flash err">该标定对应的动作已删除，无法重算组合对照；增量留痕仍在下表保留。</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>② 逐点增量对照（旧 → 新，试拧差值）</h2>
+  <table>
+    <thead><tr>
+      <th>测点</th><th class="num">旧预计增量</th>
+      <th class="num">试拧差值（新生效增量）</th><th class="num">差值</th>
+    </tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td>{{ r.point.name }}</td>
+        <td class="num">
+          {% if r.old_delta is not none %}{{ '%+.3f'|format(r.old_delta) }}
+          {% else %}<span class="muted">当时无此测点</span>{% endif %}</td>
+        <td class="num"><b>{{ '%+.3f'|format(r.new_delta) }}</b></td>
+        <td class="num">
+          {% if r.old_delta is not none %}
+            {{ '%+.3f'|format(r.new_delta - r.old_delta) }}{% else %}—{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>③ 复测补录 / 更正（验算期间随时可存，试拧读数不受影响）</h2>
+  <table>
+    <thead><tr>
+      <th>测点</th><th class="num">初读数</th><th class="num">容差</th>
+      <th class="num">当前复测</th><th>复测值</th><th></th>
+    </tr></thead>
+    <tbody>
+    {% for p in points %}
+      <tr>
+        <td>{{ p.name }}</td>
+        <td class="num">{{ '%.3f'|format(p.initial) }}</td>
+        <td class="num">±{{ '%.3f'|format(p.tolerance) }}</td>
+        <td class="num">
+          {% if p.id in measurements %}<b>{{ '%.3f'|format(measurements[p.id]) }}</b>
+          {% else %}<span class="muted">未测</span>{% endif %}</td>
+        <td>
+          <form class="inline" method="post" action="{{ url_for('save_measurement') }}">
+            <input type="hidden" name="point_id" value="{{ p.id }}">
+            <input type="hidden" name="next"
+                   value="{{ url_for('calibration_check', cid=cal.id) }}">
+            <input type="number" step="any" name="value" required placeholder="复测读数"
+                   value="{{ measurements[p.id] if p.id in measurements else '' }}">
+            <button type="submit" {% if not op %}disabled title="请先登记师傅姓名"{% endif %}>
+              {{ '更正' if p.id in measurements else '入账' }}
+            </button>
+          </form>
+        </td>
+        <td class="muted">
+          {% if p.id in adopt_meas %}
+            入账时复测：{{ '%.3f'|format(adopt_meas[p.id]) }}
+          {% else %}<span>入账时未测</span>{% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if not op %}<p class="muted">未登记师傅姓名，复测按钮禁用；对照分析仍可查看。</p>{% endif %}
+</div>
+
+<div class="card">
+  <h2>④ 退回标定</h2>
+  <p class="muted">退回只把本标定标记为作废：<b>已生效的预计增量和全部复测值原样保留</b>，
+    可在「基础配置」继续手工调整或重新试拧。</p>
+  {% if cal.status == 'adopted' %}
+  <form method="post" action="{{ url_for('withdraw_calibration', cid=cal.id) }}">
+    <input type="text" name="reason" placeholder="退回原因（可选）">
+    <button class="danger" type="submit"
+      onclick="return confirm('确认退回标定？生效中的增量与复测都会保留。')">
+      退回标定（保留增量与复测）
+    </button>
+  </form>
+  {% else %}<p class="muted">该标定当前状态为「{{ cal.status }}」，无需退回。</p>{% endif %}
+</div>
+
+<p><a href="{{ url_for('calibrations') }}">← 返回试拧标定列表</a>
+  ｜ <a href="{{ url_for('index') }}">去核对/交接页 →</a></p>
+{% endblock %}

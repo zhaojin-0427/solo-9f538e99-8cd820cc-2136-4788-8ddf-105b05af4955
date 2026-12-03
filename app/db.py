@@ -7,6 +7,8 @@
 - action_delta  动作对每个测点的预计增量（全矩阵）
 - measurement  复测值（逐点，保留最新值；history 保留每次更正）
 - handover  交接记录（快照 + 当前校验状态）
+- calibration  试拧标定（逐点 拧前/拧后/拧回 读数，校验通过后整体替换增量）
+- calibration_delta_history  标定时的新旧增量留痕（每次入账/再确认追加，不覆盖）
 - meta     配置版本号，基础数据改动即 +1
 """
 from __future__ import annotations
@@ -80,6 +82,46 @@ CREATE TABLE IF NOT EXISTS handover (
     withdrawn_at      TEXT,
     withdraw_reason   TEXT DEFAULT ''
 );
+
+-- 试拧标定。action_id 不加 ON DELETE CASCADE：动作删除后标定留痕仍要保留。
+CREATE TABLE IF NOT EXISTS calibration (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    action_id       INTEGER NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'draft'
+                    CHECK (status IN ('draft', 'adopted', 'withdrawn')),
+    config_version  INTEGER NOT NULL,           -- 试拧开始/最后一次读数时的配置版本
+    created_by      TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    adopted_at      TEXT,
+    adopt_meas      TEXT DEFAULT '',            -- 入账时的复测快照 JSON（同一批复测核对用）
+    reconfirmed_at  TEXT,
+    reconfirm_meas  TEXT DEFAULT '',            -- 师傅按最新复测再确认时的复测快照
+    withdrawn_at    TEXT,
+    withdraw_reason TEXT DEFAULT ''
+);
+
+-- 逐点试拧读数：拧前 before / 拧后 after / 拧回 restored。
+-- 试拧读数独立存放，绝不写入 measurement，不计入复测。
+CREATE TABLE IF NOT EXISTS calibration_reading (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    calibration_id INTEGER NOT NULL REFERENCES calibration(id) ON DELETE CASCADE,
+    point_id       INTEGER NOT NULL,
+    before_value   REAL,
+    after_value    REAL,
+    restored_value REAL,
+    updated_at     TEXT NOT NULL,
+    UNIQUE (calibration_id, point_id)
+);
+
+-- 标定入账/再确认时的新旧增量留痕，追加不覆盖。
+CREATE TABLE IF NOT EXISTS calibration_delta_history (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    calibration_id INTEGER NOT NULL REFERENCES calibration(id) ON DELETE CASCADE,
+    point_id       INTEGER NOT NULL,
+    old_delta      REAL,
+    new_delta      REAL NOT NULL,
+    changed_at     TEXT NOT NULL
+);
 """
 
 
@@ -119,6 +161,153 @@ def get_config_version(conn: sqlite3.Connection) -> int:
         "SELECT value FROM meta WHERE key='config_version'"
     ).fetchone()
     return int(row["value"]) if row else 0
+
+
+# ---------- 试拧标定 ----------
+
+def list_calibrations(conn):
+    """含动作当前信息（动作可能已删除，LEFT JOIN 保留留痕）。"""
+    return conn.execute(
+        """
+        SELECT c.*, a.spoke_id, a.direction, a.half_turns,
+               s.name AS spoke_name,
+               (a.id IS NULL) AS action_missing
+        FROM calibration c
+        LEFT JOIN action a ON a.id = c.action_id
+        LEFT JOIN spoke s ON s.id = a.spoke_id
+        ORDER BY c.id DESC
+        """
+    ).fetchall()
+
+
+def get_calibration(conn, calibration_id):
+    row = conn.execute(
+        """
+        SELECT c.*, a.spoke_id, a.direction, a.half_turns,
+               s.name AS spoke_name,
+               (a.id IS NULL) AS action_missing
+        FROM calibration c
+        LEFT JOIN action a ON a.id = c.action_id
+        LEFT JOIN spoke s ON s.id = a.spoke_id
+        WHERE c.id = ?
+        """,
+        (calibration_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    d = dict(row)
+    d["readings"] = list(conn.execute(
+        "SELECT * FROM calibration_reading WHERE calibration_id=? ORDER BY point_id",
+        (calibration_id,),
+    ))
+    d["delta_history"] = list(conn.execute(
+        "SELECT * FROM calibration_delta_history WHERE calibration_id=? ORDER BY id",
+        (calibration_id,),
+    ))
+    return d
+
+
+def open_draft(conn, action_id):
+    return conn.execute(
+        "SELECT id FROM calibration WHERE action_id=? AND status='draft' "
+        "ORDER BY id DESC LIMIT 1",
+        (action_id,),
+    ).fetchone()
+
+
+def create_calibration(conn, action_id, operator, config_version):
+    cur = conn.execute(
+        "INSERT INTO calibration(action_id, status, config_version, "
+        "created_by, created_at) VALUES (?,?,?,?,?)",
+        (action_id, "draft", config_version, operator, now_iso()),
+    )
+    cal_id = cur.lastrowid
+    # 为每个当前测点建一行空读数；不升配置版本（试拧读数不是配置）
+    for p in list_points(conn):
+        conn.execute(
+            "INSERT INTO calibration_reading(calibration_id, point_id, "
+            "updated_at) VALUES (?,?,?)",
+            (cal_id, p["id"], now_iso()),
+        )
+    conn.commit()
+    return cal_id
+
+
+def update_calibration_reading(conn, calibration_id, point_id,
+                               before_value, after_value, restored_value):
+    conn.execute(
+        "UPDATE calibration_reading SET before_value=?, after_value=?, "
+        "restored_value=?, updated_at=? WHERE calibration_id=? AND point_id=?",
+        (before_value, after_value, restored_value, now_iso(),
+         calibration_id, point_id),
+    )
+    conn.commit()
+
+
+def adopt_calibration(conn, calibration_id, new_deltas, old_deltas,
+                      measurement_snapshot, config_version):
+    """一次性整体替换该动作在所有测点的预计增量，只升 1 次配置版本。
+
+    new_deltas/old_deltas: {point_id: float}
+    measurement_snapshot:  dict，入账时的复测（同一批复测核对用）
+    返回新版本号。
+    """
+    ts = now_iso()
+    row = conn.execute(
+        "SELECT action_id FROM calibration WHERE id=?", (calibration_id,)
+    ).fetchone()
+    action_id = row["action_id"]
+    for point_id, value in new_deltas.items():
+        conn.execute(
+            "INSERT INTO action_delta(action_id, point_id, delta) "
+            "VALUES (?,?,?) ON CONFLICT(action_id, point_id) "
+            "DO UPDATE SET delta=excluded.delta",
+            (action_id, point_id, value),
+        )
+        conn.execute(
+            "INSERT INTO calibration_delta_history(calibration_id, point_id, "
+            "old_delta, new_delta, changed_at) VALUES (?,?,?,?,?)",
+            (calibration_id, point_id, old_deltas.get(point_id), value, ts),
+        )
+    version = bump_config_version(conn)
+    conn.execute(
+        "UPDATE calibration SET status='adopted', adopted_at=?, "
+        "adopt_meas=?, config_version=? WHERE id=?",
+        (ts, json.dumps(measurement_snapshot, ensure_ascii=False),
+         config_version, calibration_id),
+    )
+    conn.commit()
+    return version
+
+
+def reconfirm_calibration(conn, calibration_id, new_deltas, old_deltas,
+                          measurement_snapshot):
+    """新复测先入账后，保留试拧读数并请师傅再确认：按最新复测重算核对，
+    增量本身不变（只再留一条新旧对照痕迹，不升配置版本）。
+    """
+    ts = now_iso()
+    for point_id, value in new_deltas.items():
+        conn.execute(
+            "INSERT INTO calibration_delta_history(calibration_id, point_id, "
+            "old_delta, new_delta, changed_at) VALUES (?,?,?,?,?)",
+            (calibration_id, point_id, old_deltas.get(point_id), value, ts),
+        )
+    conn.execute(
+        "UPDATE calibration SET reconfirmed_at=?, reconfirm_meas=? WHERE id=?",
+        (ts, json.dumps(measurement_snapshot, ensure_ascii=False),
+         calibration_id),
+    )
+    conn.commit()
+
+
+def withdraw_calibration(conn, calibration_id, reason):
+    """退回标定：保留生效中的增量与已存复测，只改标定记录状态。"""
+    conn.execute(
+        "UPDATE calibration SET status='withdrawn', withdrawn_at=?, "
+        "withdraw_reason=? WHERE id=?",
+        (now_iso(), reason, calibration_id),
+    )
+    conn.commit()
 
 
 # ---------- 测点 ----------
